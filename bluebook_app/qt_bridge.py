@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QSyntaxHighlighter,
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
@@ -336,3 +337,87 @@ def replace_selection_with_pieces(
     cursor.setPosition(start)
     cursor.setPosition(finish, QTextCursor.MoveMode.KeepAnchor)
 
+
+def replace_span_preserving_format(
+    document: QTextDocument, start: int, length: int, text: str
+) -> None:
+    """Replace a span of a document, carrying its character format over.
+
+    Parameters
+    ----------
+    document : PySide6.QtGui.QTextDocument
+        Document to modify.
+    start : int
+        Absolute position of the span's first character.
+    length : int
+        Length of the span.
+    text : str
+        Replacement text.
+
+    Notes
+    -----
+    The format is sampled from the span's final character, which for the
+    single-character substitutions this is used for is the character being
+    replaced. The ``RPR_ID_PROPERTY`` therefore survives, and the run is not
+    split on save.
+    """
+    cursor = QTextCursor(document)
+    cursor.setPosition(start)
+    cursor.setPosition(start + length, QTextCursor.MoveMode.KeepAnchor)
+    if not text:
+        cursor.removeSelectedText()
+        return
+    fmt = QTextCharFormat(cursor.charFormat())
+    cursor.insertText(text, fmt)
+
+
+class SpaceHighlighter(QSyntaxHighlighter):
+    """Paints whitespace that violates RB 24.8.
+
+    Parameters
+    ----------
+    document : PySide6.QtGui.QTextDocument
+        Document to watch.
+    linter : bluebook_app.nbsp.SpaceLinter
+        Supplies the rules.
+
+    Notes
+    -----
+    Formats are applied through :meth:`QSyntaxHighlighter.setFormat`, which
+    writes to the block's *layout* formats. Those are invisible to
+    ``QTextCursor.charFormat``, so the warning paint never reaches
+    :func:`extract_runs` and cannot be written into the saved document as a
+    ``w:highlight``.
+    """
+
+    #: Deliberately distinct from HIGHLIGHT_COLOR, which is pure yellow and
+    #: denotes a real highlight in the document rather than a lint warning.
+    COLORS = {
+        "missing": QColor(255, 196, 0),
+        "spurious": QColor(255, 120, 120),
+        "remove": QColor(255, 243, 92),
+        "split": QColor(255, 243, 92),
+    }
+
+    def __init__(self, document: QTextDocument, linter) -> None:
+        super().__init__(document)
+        self._linter = linter
+
+    def highlightBlock(self, text: str) -> None:  # noqa: N802 - Qt naming
+        """Mark offending whitespace in one paragraph.
+
+        Parameters
+        ----------
+        text : str
+            The paragraph's plain text.
+        """
+        for issue in self._linter.scan(text):
+            fmt = QTextCharFormat()
+            color = self.COLORS.get(issue.severity, self.COLORS["missing"])
+            fmt.setBackground(color)
+            fmt.setUnderlineStyle(
+                QTextCharFormat.UnderlineStyle.WaveUnderline
+            )
+            fmt.setUnderlineColor(color.darker(160))
+            fmt.setToolTip(f"{issue.citation} \u2014 {issue.message}")
+            self.setFormat(issue.start, issue.length, fmt)

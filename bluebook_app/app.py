@@ -31,21 +31,33 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu, 
     QMessageBox,
+    QPlainTextEdit, 
+    QPushButton,
     QSplitter,
     QTextBrowser,
     QTextEdit,
     QToolBar,
     QVBoxLayout,
     QWidget,
-    QMenu, QPlainTextEdit, QPushButton
 )
 from .abbrev import Abbreviator, DEFAULT_TABLE_SETS
 
 from .docx_io import FormatVault, read_footnotes, write_footnotes
 from .model import Footnote
-from .qt_bridge import apply_runs, clone_runs, extract_runs, replace_selection_with_pieces, runs_to_html
+from .nbsp import NBSP, SpaceLinter, excerpt
+from .qt_bridge import (
+    SpaceHighlighter, 
+    apply_runs, 
+    clone_runs, 
+    extract_runs, 
+    replace_selection_with_pieces, 
+    replace_span_preserving_format,
+    runs_to_html,
+)
 from .rules import SOURCE_TYPES, RuleSet
+
 
 EDITOR_FONT = "Times New Roman"
 EDITOR_POINT_SIZE = 12
@@ -368,6 +380,12 @@ class MainWindow(QMainWindow):
         self.editor_pane = EditorPane()
         self.rules_panel = RulesPanel(ruleset)
         self.console = ConsoleLog()
+        
+        # for nonbreaking spaces
+        self.linter = SpaceLinter()
+        self.highlighter = SpaceHighlighter(
+            self.editor_pane.editor.document(), self.linter
+        )
 
         right = QSplitter(Qt.Orientation.Vertical)
         right.addWidget(self.rules_panel)
@@ -420,12 +438,26 @@ class MainWindow(QMainWindow):
         self.act_revert = QAction("Revert Footnote", self)
         self.act_revert.setShortcut(QKeySequence("Ctrl+Shift+Z"))
 
+        # actions for abbreviating
         self.act_abbrev = QAction("Abbreviate Selection", self)
         self.act_abbrev.setShortcut(QKeySequence("Ctrl+Shift+A"))
         self.act_abbrev.setToolTip(
             "Check the selection against the abbreviation tables (Ctrl+Shift+A)"
         )
+        # actions for nonbreaking spaces
+        self.act_insert_nbsp = QAction("Insert Nonbreaking Space", self)
+        self.act_insert_nbsp.setShortcut(QKeySequence("Ctrl+Shift+Space"))
+        self.act_insert_nbsp.setToolTip("Insert a nonbreaking space (RB 24.8)")
 
+        self.act_check_spaces = QAction("Check Spaces", self)
+        self.act_check_spaces.setShortcut(QKeySequence("Ctrl+Shift+N"))
+        self.act_check_spaces.setToolTip("Report RB 24.8 issues in this footnote")
+
+        self.act_fix_spaces = QAction("Fix All Spaces", self)
+        self.act_fix_spaces.setShortcut(QKeySequence("Ctrl+Alt+N"))
+        self.act_fix_spaces.setToolTip("Correct every flagged space in this footnote")
+
+        # actions for making things bold
         self.act_bold = QAction("B", self)
         self.act_bold.setCheckable(True)
         self.act_bold.setShortcut(QKeySequence.StandardKey.Bold)
@@ -459,8 +491,13 @@ class MainWindow(QMainWindow):
             [self.act_bold, self.act_italic, self.act_small_caps,
              self.act_underline, self.act_super]
         )
+
         edit_menu.addSeparator()
         edit_menu.addAction(self.act_abbrev)
+        edit_menu.addAction(self.act_insert_nbsp)
+        edit_menu.addAction(self.act_check_spaces)
+        edit_menu.addAction(self.act_fix_spaces)
+        edit_menu.addSeparator()
         edit_menu.addAction(self.act_revert)
 
         nav_menu = self.menuBar().addMenu("&Navigate")
@@ -478,6 +515,9 @@ class MainWindow(QMainWindow):
         )
         toolbar.addSeparator()
         toolbar.addAction(self.act_abbrev)
+        toolbar.addAction(self.act_check_spaces)
+        toolbar.addAction(self.act_fix_spaces)
+        toolbar.addSeparator()
         toolbar.addAction(self.act_revert)
         self.addToolBar(toolbar)
 
@@ -508,10 +548,16 @@ class MainWindow(QMainWindow):
         self.rules_panel.selector.currentIndexChanged.connect(self.on_type_changed)
         self.editor_pane.editor.cursorPositionChanged.connect(self.sync_format_actions)
 
+        # runs the abbreviation
         self.act_abbrev.triggered.connect(lambda: self.abbreviate_selection())
         self.editor_pane.editor.customContextMenuRequested.connect(
             self.show_editor_menu
         )
+
+        # runs the NB space check
+        self.act_insert_nbsp.triggered.connect(self.insert_nonbreaking_space)
+        self.act_check_spaces.triggered.connect(self.check_spaces)
+        self.act_fix_spaces.triggered.connect(self.fix_spaces)
 
     # ------------------------------------------------------------------
     # Document lifecycle
@@ -623,6 +669,8 @@ class MainWindow(QMainWindow):
             runs_to_html(self.originals.get(footnote.doc_id, footnote.runs))
         )
         apply_runs(self.editor_pane.editor.document(), footnote.runs)
+        self.highlighter.rehighlight()
+        self.editor_pane.editor.document().setModified(False)
 
         self.rules_panel.set_key(footnote.source_type)
         self.act_reviewed.blockSignals(True)
@@ -631,6 +679,7 @@ class MainWindow(QMainWindow):
 
         self.editor_pane.editor.setFocus()
         self.sync_format_actions()
+        self.check_spaces(quiet=True)
 
     def step(self, delta: int) -> None:
         """Move to an adjacent visible footnote.
@@ -833,6 +882,11 @@ class MainWindow(QMainWindow):
                     lambda _checked=False, k=key: self.abbreviate_selection([k])
                 )
 
+        menu.addSeparator()
+        menu.addAction(self.act_insert_nbsp)
+        if self.collect_space_issues():
+            menu.addAction(self.act_fix_spaces)
+
         menu.exec(editor.viewport().mapToGlobal(point))
 
 
@@ -897,6 +951,124 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"{len(proposal.triggers)} change(s) applied.", 4000
         )
+
+    # ------------------------------------------------------------------
+    # Nonbreaking spaces (RB 24.8)
+    # ------------------------------------------------------------------
+
+    def insert_nonbreaking_space(self) -> None:
+        """Insert a nonbreaking space at the cursor.
+
+        Notes
+        -----
+        Provided because Word's Ctrl+Shift+Space is an application shortcut
+        rather than an operating-system one, so it produces no character in a
+        Qt editor. On macOS, Option+Space inserts U+00A0 at the keyboard-layout
+        level and works without this command.
+        """
+        cursor = self.editor_pane.editor.textCursor()
+        fmt = QTextCharFormat(cursor.charFormat())
+        cursor.insertText(NBSP, fmt)
+
+    def collect_space_issues(self) -> list[tuple[int, str, object]]:
+        """Scan the editor for whitespace violating RB 24.8.
+
+        Returns
+        -------
+        list of tuple of (int, str, Issue)
+            Absolute document position, the containing paragraph's text, and
+            the issue, in ascending positional order.
+        """
+        document = self.editor_pane.editor.document()
+        found: list[tuple[int, str, object]] = []
+        block = document.begin()
+        while block.isValid():
+            text = block.text()
+            for issue in self.linter.scan(text):
+                found.append((block.position() + issue.start, text, issue))
+            block = block.next()
+        return found
+
+    def check_spaces(self, quiet: bool = False) -> None:
+        """Report RB 24.8 issues for the active footnote to the console.
+
+        Parameters
+        ----------
+        quiet : bool, optional
+            Suppress the heading and the all-clear message, so that loading a
+            clean footnote does not add noise to the log.
+        """
+        if self.current is None:
+            return
+        issues = self.collect_space_issues()
+        number = self.footnotes[self.current].number
+
+        if not issues:
+            if not quiet:
+                self.console.rule(f"Spaces \u2014 footnote {number}")
+                self.console.log("No issues found.", "info", indent=1)
+            return
+
+        self.console.rule(f"Spaces \u2014 footnote {number}")
+        for _, text, issue in issues:
+            level = "error" if issue.severity == "spurious" else "warn"
+            self.console.log(
+                f"{issue.citation}: {excerpt(text, issue)}", level, indent=1
+            )
+            self.console.log(issue.message, "info", indent=2)
+        self.console.log(
+            f"{len(issues)} issue(s). Ctrl+Alt+N to fix all.", "info", indent=1
+        )
+
+    def fix_spaces(self) -> None:
+        """Correct every flagged space in the active footnote.
+
+        Notes
+        -----
+        Replacements run back to front so that earlier offsets stay valid,
+        and the whole pass sits in one edit block, so a single undo reverses
+        it. Each substitution inherits the character format of the space it
+        replaces, preserving small caps, italics, and unmanaged run
+        properties.
+
+        Three kinds of correction are possible: an ordinary space made
+        nonbreaking (RB 24.8), a nonbreaking space made ordinary (RB 24.8),
+        and a space deleted outright between adjacent single capitals
+        (BB R. 6.1(a)). Each is tallied separately in the console.
+        """
+        if self.current is None:
+            return
+        issues = self.collect_space_issues()
+        if not issues:
+            self.console.log("No space issues to fix.", "info")
+            return
+
+        document = self.editor_pane.editor.document()
+        cursor = QTextCursor(document)
+        cursor.beginEditBlock()
+        for position, _, issue in reversed(issues):
+            replace_span_preserving_format(
+                document, position, issue.length, issue.replacement
+            )
+        cursor.endEditBlock()
+
+        counts: dict[str, int] = {}
+        for _, _, issue in issues:
+            counts[issue.severity] = counts.get(issue.severity, 0) + 1
+
+        self.console.rule("Spaces \u2014 fixed")
+        for severity, label in (
+            ("missing", "space(s) made nonbreaking"),
+            ("spurious", "nonbreaking space(s) made ordinary"),
+            ("remove", "space(s) closed up (BB R. 6.1(a))"),
+            ("split", "space(s) inserted (BB R. 6.1(a))"),
+        ):
+            if counts.get(severity):
+                self.console.log(
+                    f"{counts[severity]} {label}.", "change", indent=1
+                )
+
+        self.statusBar().showMessage(f"{len(issues)} space(s) corrected.", 4000)
 
     # ------------------------------------------------------------------
     # Shutdown
