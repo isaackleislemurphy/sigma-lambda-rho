@@ -1,0 +1,290 @@
+"""Translate between the run model and Qt's rich-text document.
+
+``QTextDocument`` is used as the editing surface because it models small caps
+as a genuine character property (``QFont.Capitalization.SmallCaps``) rather
+than by upcasing the underlying text. Preserving the literal characters is
+essential: once ``Yale L.J.`` is upcased for display, the original casing is
+unrecoverable on save.
+"""
+
+from __future__ import annotations
+
+import copy
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QTextCharFormat,
+    QTextCursor,
+    QTextDocument,
+)
+
+from .model import Run, normalize, PARAGRAPH_BREAK
+
+#: Property slot on QTextCharFormat used to ferry the FormatVault index
+#: through the editor. Qt preserves user properties across fragment splits,
+#: merges, copies, and undo, which is what makes opaque preservation of
+#: unmanaged run properties possible.
+RPR_ID_PROPERTY = 0x100001
+
+HIGHLIGHT_COLOR = QColor(255, 255, 0)
+
+#: Qt inserts U+2028 for soft line breaks within a block. These map back to
+#: ``w:br`` on save.
+LINE_SEPARATOR = "\u2028"
+
+#: Inline images and other embedded objects surface as U+FFFC. The editor has
+#: no way to round-trip them, so they are dropped rather than written back as
+#: literal text.
+OBJECT_REPLACEMENT = "\ufffc"
+
+
+def char_format(run: Run) -> QTextCharFormat:
+    """Build a Qt character format from a run's managed toggles.
+
+    Parameters
+    ----------
+    run : Run
+        Source run.
+
+    Returns
+    -------
+    PySide6.QtGui.QTextCharFormat
+        Format carrying the seven managed toggles, vertical alignment, and the
+        vault index identifying the run's original ``w:rPr``.
+    """
+    fmt = QTextCharFormat()
+    fmt.setFontItalic(run.italic)
+    fmt.setFontWeight(QFont.Weight.Bold if run.bold else QFont.Weight.Normal)
+    fmt.setFontUnderline(run.underline)
+    fmt.setFontStrikeOut(run.strike)
+
+    if run.small_caps:
+        fmt.setFontCapitalization(QFont.Capitalization.SmallCaps)
+    elif run.all_caps:
+        fmt.setFontCapitalization(QFont.Capitalization.AllUppercase)
+    else:
+        fmt.setFontCapitalization(QFont.Capitalization.MixedCase)
+
+    if run.vert_align == "superscript":
+        fmt.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignSuperScript)
+    elif run.vert_align == "subscript":
+        fmt.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignSubScript)
+    else:
+        fmt.setVerticalAlignment(QTextCharFormat.VerticalAlignment.AlignNormal)
+
+    if run.highlight:
+        fmt.setBackground(HIGHLIGHT_COLOR)
+
+    if run.rpr_id is not None:
+        fmt.setProperty(RPR_ID_PROPERTY, int(run.rpr_id))
+
+    return fmt
+
+
+def run_from_format(text: str, fmt: QTextCharFormat) -> Run:
+    """Reconstruct a run from editor text and its character format.
+
+    Parameters
+    ----------
+    text : str
+        Literal text of the span.
+    fmt : PySide6.QtGui.QTextCharFormat
+        Format governing that span.
+
+    Returns
+    -------
+    Run
+        Run carrying the managed toggles and, where present, the vault index
+        needed to restore unmanaged run properties on save.
+    """
+    capitalization = fmt.fontCapitalization()
+    vertical = fmt.verticalAlignment()
+
+    if vertical == QTextCharFormat.VerticalAlignment.AlignSuperScript:
+        vert_align = "superscript"
+    elif vertical == QTextCharFormat.VerticalAlignment.AlignSubScript:
+        vert_align = "subscript"
+    else:
+        vert_align = None
+
+    rpr_id = None
+    if fmt.hasProperty(RPR_ID_PROPERTY):
+        rpr_id = int(fmt.property(RPR_ID_PROPERTY))
+
+    return Run(
+        text=text,
+        bold=fmt.fontWeight() >= QFont.Weight.DemiBold,
+        italic=fmt.fontItalic(),
+        small_caps=capitalization == QFont.Capitalization.SmallCaps,
+        all_caps=capitalization == QFont.Capitalization.AllUppercase,
+        underline=fmt.fontUnderline(),
+        strike=fmt.fontStrikeOut(),
+        highlight=fmt.background().style() != Qt.BrushStyle.NoBrush,
+        vert_align=vert_align,
+        rpr_id=rpr_id,
+    )
+
+
+def apply_runs(document: QTextDocument, runs: list[Run]) -> None:
+    """Replace a document's contents with the given runs.
+
+    Parameters
+    ----------
+    document : PySide6.QtGui.QTextDocument
+        Target document. Cleared before writing.
+    runs : list of Run
+        Content to render. A run whose text is exactly ``"\\n"`` is treated as
+        a paragraph break.
+
+    Notes
+    -----
+    Undo is disabled during the rebuild and re-enabled afterward, so loading a
+    footnote does not leave a spurious entry on the undo stack.
+    """
+    document.setUndoRedoEnabled(False)
+    document.clear()
+
+    cursor = QTextCursor(document)
+    cursor.beginEditBlock()
+    for run in runs:
+        if run.text == PARAGRAPH_BREAK:
+            cursor.insertBlock()
+            cursor.setCharFormat(QTextCharFormat())
+            continue
+        cursor.insertText(run.text.replace("\n", LINE_SEPARATOR), char_format(run))
+    cursor.endEditBlock()
+
+    document.setUndoRedoEnabled(True)
+    document.setModified(False)
+
+
+def extract_runs(document: QTextDocument) -> list[Run]:
+    """Read a document back out as a run sequence.
+
+    Parameters
+    ----------
+    document : PySide6.QtGui.QTextDocument
+        Source document.
+
+    Returns
+    -------
+    list of Run
+        Coalesced runs, with paragraph breaks represented by sentinel runs.
+
+    Notes
+    -----
+    Formatting is sampled one character at a time rather than through
+    ``QTextBlock.iterator``, whose binding differs across PySide releases.
+    Adjacent characters sharing a format are merged by
+    :func:`~bluebook_app.model.normalize`, so the cost is bounded by footnote
+    length and the output is identical.
+
+    A soft line break that happens to form a fragment of its own will be
+    written back as a paragraph break rather than a ``w:br``. This is the one
+    formatting detail the round trip does not reproduce exactly.
+    """
+    runs: list[Run] = []
+    cursor = QTextCursor(document)
+
+    block = document.begin()
+    first = True
+    while block.isValid():
+        if not first:
+            runs.append(Run(text=PARAGRAPH_BREAK))
+        first = False
+
+        text = block.text()
+        base = block.position()
+        for offset, char in enumerate(text):
+            if char == OBJECT_REPLACEMENT:
+                continue
+            cursor.setPosition(base + offset + 1)
+            runs.append(
+                run_from_format(
+                    "\n" if char == LINE_SEPARATOR else char,
+                    cursor.charFormat(),
+                )
+            )
+        block = block.next()
+
+    return normalize(runs)
+
+
+def clone_runs(runs: list[Run]) -> list[Run]:
+    """Deep-copy a run sequence.
+
+    Used to snapshot a footnote's as-loaded state so edits can be reverted.
+
+    Parameters
+    ----------
+    runs : list of Run
+        Sequence to copy.
+
+    Returns
+    -------
+    list of Run
+        Independent copy.
+    """
+    return [copy.copy(run) for run in runs]
+
+
+def runs_to_html(runs: list[Run], point_size: int = 11) -> str:
+    """Render runs as read-only HTML for the reference pane.
+
+    Parameters
+    ----------
+    runs : list of Run
+        Content to render.
+    point_size : int, optional
+        Base font size in points.
+
+    Returns
+    -------
+    str
+        HTML fragment. Small caps are rendered via ``font-variant`` so the
+        underlying characters remain visible in their original case.
+    """
+    from html import escape
+
+    paragraphs: list[list[str]] = [[]]
+    for run in runs:
+        if run.text == PARAGRAPH_BREAK:
+            paragraphs.append([])
+            continue
+
+        styles: list[str] = []
+        if run.small_caps:
+            styles.append("font-variant: small-caps")
+        if run.all_caps:
+            styles.append("text-transform: uppercase")
+        if run.highlight:
+            styles.append(f"background-color: {HIGHLIGHT_COLOR.name()}")
+
+        body = escape(run.text).replace("\n", "<br/>").replace("\t", "&emsp;")
+        if run.italic:
+            body = f"<i>{body}</i>"
+        if run.bold:
+            body = f"<b>{body}</b>"
+        if run.underline:
+            body = f"<u>{body}</u>"
+        if run.strike:
+            body = f"<s>{body}</s>"
+        if run.vert_align == "superscript":
+            body = f"<sup>{body}</sup>"
+        elif run.vert_align == "subscript":
+            body = f"<sub>{body}</sub>"
+
+        style = f' style="{"; ".join(styles)}"' if styles else ""
+        paragraphs[-1].append(f"<span{style}>{body}</span>")
+
+    rendered = "".join(
+        f"<p style='margin: 0 0 8px 0;'>{''.join(parts)}</p>"
+        for parts in paragraphs
+        if parts
+    )
+    return (
+        f"<div style=\"font-family: 'Times New Roman', serif; "
+        f'font-size: {point_size}pt; line-height: 140%;">{rendered}</div>'
+    )

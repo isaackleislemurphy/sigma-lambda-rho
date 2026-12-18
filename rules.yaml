@@ -1,0 +1,204 @@
+# Citation guidance for the footnote review application.
+#
+# Inline markup: {i}italic{/i}  {sc}small caps{/sc}  {b}bold{/b}  {u}underline{/u}
+# Quote every scalar. A string starting with "{" is otherwise read as a mapping.
+#
+# Rule numbers marked [VERIFY] have not been checked against the printed
+# volumes. See the note accompanying this file.
+
+version: 1
+
+common:
+  heading: "Applies to every source"
+  bullets:
+    - "Hierarchy of authority: the Redbook, then the Bluebook (22d ed. 2025), then the Chicago Manual of Style (18th ed. 2024), then Merriam-Webster, then SLR precedent. Each source governs only where those above it are silent."
+    - "RB 1.1 — A {i}quoting{/i} parenthetical is required whenever quoted material itself quotes another source. If the author omitted one, you add it, and you sourcepull, citecheck, and bluebook the quoted source as though it had been cited directly."
+    - "RB 1.1 — A {i}citing{/i} parenthetical is never required, but authors may include one. Do not delete it."
+    - "RB 1.9 — When an explanatory parenthetical itself requires a parenthetical, nest them. See BB 10.6.4. This applies to every source type, not only cases."
+    - "RB 1.16 [VERIFY] — Parenthetical order follows SLR's own sequence, not BB 1.5(b). Note the split treatment of {i}hereinafter{/i}: early for most sources, but near the end for internet sources cited under BB 18.2.2."
+    - "Leave an [SE:] comment rather than guessing. Comments are bracketed, highlighted, inline, and always propose a course of action."
+
+source_types:
+
+  # ------------------------------------------------------------------
+  journal_article:
+    label: "Journal / law review article"
+    summary: "Author in ordinary roman, title in italics, periodical in small caps. See BB R. 16."
+    examples:
+      - citation: "Devin M. Flynn, {i}Why the Candidate Exercise Needs More Schitt's Creek{/i}, 78 {sc}Stan. L. Rev.{/sc} 721, 736 (2024)."
+        note: "The standard form: author, italicized title, volume, small-caps periodical, first page, pincite, year."
+        source: "RB 1.9 (example)"
+      - citation: "Charles A. Reich, {i}The New Property{/i}, 73 {sc}Yale L.J.{/sc} 733, 737 n.12 (1964)."
+        note: "Pincite to a footnote on a page other than the first uses {i}n.{/i} after the page number."
+        source: "BB R. 3.2(b) [VERIFY]"
+      - citation: "Reich, {i}supra{/i} note 12, at 739."
+        note: "Short form. Author's last name only; {i}supra{/i} and {i}at{/i} are italicized, the note number is not."
+        source: "BB R. 16.9 [VERIFY]"
+    rules:
+      - cite: "BB R. 16"
+        heading: "Full citation"
+        body:
+          - "Author's full name as it appears on the piece, in ordinary type. Title in italics, capitalized per BB R. 8. Periodical abbreviated per BB Table T13 and set in small caps."
+        bullets:
+          - "Volume number precedes the periodical; first page follows it."
+          - "Year of publication in parentheses at the end."
+      - cite: "BB R. 16.7.1 [VERIFY]"
+        heading: "Student-written material"
+        body:
+          - "Designate student work by its designation — {i}Note{/i}, {i}Comment{/i}, {i}Recent Case{/i} — in ordinary roman before the title."
+      - cite: "RB 1.8"
+        heading: "Preferred sources within a quoted article"
+        body:
+          - "If the article you are editing quotes a piece that in turn cites a case, conform that case citation to SLR rules and BB Table T1, adjusting the pincite accordingly."
+          - "But if the quoted piece cites a {i}secondary{/i} source in an edition other than SLR's preferred one, retain the edition actually cited."
+    pitfalls:
+      - "Small caps applied by upcasing the text rather than by the character property. Check the underlying characters, not the rendering."
+      - "Periodical abbreviated by eye instead of against Table T13. {sc}Stan. L. Rev.{/sc}, not {sc}Stanford L. Rev.{/sc}"
+      - "RB 1.4 [VERIFY] — A source placed at the end of a sentence that in fact supports only a clause. Flag with an [SE:] comment proposing where to move the call number or how to split the citation."
+
+  # ------------------------------------------------------------------
+  book:
+    label: "Book"
+    summary: "Author and title both in small caps; publication parenthetical at the end. See BB R. 15."
+    examples:
+      - citation: "{sc}Ta-Nehisi Coates, Between the World and Me{/sc} (2015)."
+        note: "Author and title run together in small caps, separated by a comma. Year alone when there is no editor, translator, or edition to note."
+        source: "RB 1.2 (example)"
+      - citation: "{sc}The Federalist No. 78{/sc}, at 465 (Alexander Hamilton) (Clinton Rossiter ed., 1961)."
+        note: "SLR's preferred edition of The Federalist is the 1961 Rossiter edition. See RB 15.5."
+        source: "RB 15.5"
+      - citation: "{sc}Coates{/sc}, {i}supra{/i} note 2, at 103."
+        note: "Short form. Author's last name in small caps; {i}supra{/i} in italics."
+        source: "BB R. 15.10 [VERIFY]"
+    rules:
+      - cite: "BB R. 15"
+        heading: "Full citation"
+        body:
+          - "Author's full name, then the title, both in small caps. Pincite after the title, preceded by {i}at{/i} where the title ends in a numeral or other ambiguity requires it."
+        bullets:
+          - "Editors and translators precede the year inside the publication parenthetical."
+          - "Give the edition whenever the work has appeared in more than one."
+      - cite: "RB 15.5"
+        heading: "Preferred editions"
+        body:
+          - "Certain works with multiple editions or translations have a designated SLR edition — The Federalist, for instance, is cited to the 1961 Rossiter edition."
+      - cite: "RB 1.8"
+        heading: "Editions reached through a quoting source"
+        body:
+          - "When the piece you are editing quotes a source that cites a {i}different{/i} edition of a secondary source than SLR prefers, keep the edition actually cited. The preference does not reach through the quotation."
+    pitfalls:
+      - "Author in ordinary roman, as though the work were an article. Books take small caps for both author and title."
+      - "Substituting SLR's preferred edition into a quotation that relied on another. See RB 1.8."
+      - "Omitting {i}at{/i} before a pincite where the title itself ends in a number."
+
+  # ------------------------------------------------------------------
+  statute:
+    label: "Statute"
+    summary: "Cite the current official code where the provision appears in it. See BB R. 12."
+    examples:
+      - citation: "42 U.S.C. § 1983."
+        note: "Standard form for a provision in the current United States Code."
+        source: "BB R. 12.3 [VERIFY — confirm the 22d edition's treatment of the year parenthetical]"
+      - citation: "Civil Rights Act of 1964, Pub. L. No. 88-352, § 701, 78 Stat. 241, 253."
+        note: "Session law form: name, public law number, section, volume, first page of the Statutes at Large, and pincite."
+        source: "BB R. 12.4 [VERIFY]"
+      - citation: "Cal. Civ. Proc. Code § 425.16 (West 2024)."
+        note: "State code. Publisher appears in the parenthetical for unofficial compilations."
+        source: "BB Table T1.3 [VERIFY]"
+    rules:
+      - cite: "BB R. 12.3 [VERIFY]"
+        heading: "Current official code"
+        body:
+          - "Cite to the current official code — {sc}U.S.C.{/sc} for federal statutes — where the provision appears there. Use the section symbol, with a nonbreaking space before the number."
+        bullets:
+          - "Use §§ for a span of sections."
+          - "Consult BB Table T1 for the official code of each jurisdiction."
+      - cite: "BB R. 12.4 [VERIFY]"
+        heading: "Session laws"
+        body:
+          - "Cite the session laws where a provision has not been codified, where the historical version matters, or where the codified form would obscure the enactment."
+      - cite: "BB R. 12.9 [VERIFY]"
+        heading: "Short forms"
+        body:
+          - "After a full citation, a section may be cited by section number alone where no ambiguity results."
+    pitfalls:
+      - "A plain hyphen or an ordinary space around the section symbol. The space must be nonbreaking."
+      - "Citing an unofficial compilation where the official code carries the provision."
+      - "Statutory text quoted from a case rather than from the code. If the author quotes the statute as it appeared in an opinion, RB 1.1 requires a {i}quoting{/i} parenthetical and the opinion must be citechecked."
+
+  # ------------------------------------------------------------------
+  case:
+    label: "Case"
+    summary: "Case name italicized; cite the preferred reporter under BB Table T1. See BB R. 10."
+    examples:
+      - citation: "{i}Brown v. Bd. of Educ.{/i}, 347 U.S. 483, 495 (1954)."
+        note: "Full citation: italicized name, volume, reporter, first page, pincite, year."
+        source: "RB 1.2 (example)"
+      - citation: "{i}Jardines{/i}, 569 U.S. at 7."
+        note: "Short form. One party's name in italics, volume, reporter, {i}at{/i}, pincite."
+        source: "RB 1.5 (example)"
+      - citation: "{i}Riley v. California{/i}, 573 U.S. 373, 386 (2014) (quoting {i}United States v. Robinson{/i}, 414 U.S. 218, 235 (1973))."
+        note: "A quoting parenthetical, required by RB 1.1 whenever quoted material itself quotes."
+        source: "RB 1.1"
+    rules:
+      - cite: "RB 1.8"
+        heading: "Preferred reporter"
+        body:
+          - "Where a source you are editing cites a case in the Supreme Court Reporter and the opinion is now available in United States Reports, convert the citation per BB Table T1.1 and adjust the pincite to match the new pagination."
+      - cite: "RB 1.2"
+        heading: "Identifying references (drop citations)"
+        body:
+          - "Where a citation only identifies an authority rather than supporting a proposition, the call number goes immediately after the source in the text — after any punctuation except a dash or colon. See BB 1.1(a)."
+          - "This does not apply when the source both is named in the text and supports the proposition. In that case use a single footnote, with the call number where it would otherwise fall."
+      - cite: "RB 1.5"
+        heading: "Compare and contrast with multiple sources"
+        body:
+          - "Following {i}Compare{/i} or {i}Contrast{/i}, where more than two sources appear on either side of {i}with{/i}, insert {i}and{/i} only before the final source on each side."
+      - cite: "RB 1.6"
+        heading: "Signals used as verbs"
+        body:
+          - "Where multiple sources follow a textual signal, separate them with semicolons, add {i}and{/i} before the last, and close with a period. This holds even for only two sources."
+      - cite: "RB 1.9"
+        heading: "Nested parentheticals"
+        body:
+          - "A parenthetical that itself requires a parenthetical is nested. See BB 10.6.4."
+    pitfalls:
+      - "A case still cited to S. Ct. after the U.S. Reports pagination became available. See RB 1.8."
+      - "A quotation within a quotation with no {i}quoting{/i} parenthetical. RB 1.1 puts the burden on you to supply it and to citecheck the quoted source."
+      - "Parentheticals ordered by BB 1.5(b) instead of RB 1.16 [VERIFY]."
+      - "A drop citation whose call number sits at the end of the sentence rather than after the named source. See RB 1.2."
+
+  # ------------------------------------------------------------------
+  website:
+    label: "Website"
+    summary: "Author where available, italicized title, site name, date, URL. See BB R. 18.2.2."
+    examples:
+      - citation: "Jane Doe, {i}A Title in Italics{/i}, {sc}Some Site{/sc} (Mar. 4, 2025, 9:15 AM), https://example.com/path."
+        note: "Full form with a timestamped posting. The date parenthetical carries both date and time where the site supplies them."
+        source: "BB R. 18.2.2 [VERIFY]"
+      - citation: "{i}About Us{/i}, {sc}Stan. L. Sch.{/sc}, https://law.stanford.edu/about (last visited Mar. 4, 2025)."
+        note: "Unauthored static page with no posting date; {i}last visited{/i} supplies the date instead."
+        source: "BB R. 18.2.2(c) [VERIFY]"
+      - citation: "Jane Doe, {i}A Title in Italics{/i}, {sc}Some Site{/sc} (Mar. 4, 2025), https://example.com/path [https://perma.cc/XXXX-XXXX] [hereinafter Doe, {i}A Title{/i}]."
+        note: "Archival URL in brackets after the live URL. Note that {i}hereinafter{/i} comes at the end for internet sources, not in its usual early position."
+        source: "RB 1.16 [VERIFY]"
+    rules:
+      - cite: "BB R. 18.2.2 [VERIFY]"
+        heading: "Full citation"
+        body:
+          - "Author where the page identifies one; title in italics; site name in small caps; date parenthetical; then the URL."
+        bullets:
+          - "Give the time alongside the date where the site timestamps its posts."
+          - "Use {i}last visited{/i} only where the page supplies no date of its own."
+      - cite: "RB 1.16 [VERIFY]"
+        heading: "Placement of hereinafter"
+        body:
+          - "For most sources {i}hereinafter{/i} falls early in the parenthetical sequence. For internet sources cited under BB 18.2.2 it moves to near the end. Check the ordering table rather than working from memory."
+      - cite: "BB R. 18.2.1(d) [VERIFY]"
+        heading: "Archival URLs"
+        body:
+          - "Supply an archival URL in brackets after the live URL. Confirm the archived capture actually renders the cited material before relying on it."
+    pitfalls:
+      - "A URL that resolves to a different page than the one the author read. Archive it and cite the capture."
+      - "{i}Last visited{/i} used on a page that carries its own posting date."
+      - "{i}Hereinafter{/i} placed in its usual early position on an internet source. See RB 1.16 [VERIFY]."
