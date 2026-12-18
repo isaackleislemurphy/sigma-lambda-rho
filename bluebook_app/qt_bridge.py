@@ -288,3 +288,51 @@ def runs_to_html(runs: list[Run], point_size: int = 11) -> str:
         f"<div style=\"font-family: 'Times New Roman', serif; "
         f'font-size: {point_size}pt; line-height: 140%;">{rendered}</div>'
     )
+
+
+def replace_selection_with_pieces(
+    cursor: QTextCursor, pieces: list[tuple[str, int]]
+) -> None:
+    """Substitute a selection, carrying formats over from the source text.
+
+    Each piece's character format is sampled from the character it derives
+    from *before* the deletion occurs, so small caps, italics, and the
+    ``RPR_ID_PROPERTY`` carried on the original fragments all survive.
+
+    Parameters
+    ----------
+    cursor : PySide6.QtGui.QTextCursor
+        Cursor with an active selection. Mutated in place; on return it
+        selects the newly inserted text.
+    pieces : list of tuple of (str, int)
+        Replacement spans paired with their offset within the selection.
+
+    Notes
+    -----
+    The whole substitution is wrapped in a single edit block, so one Ctrl+Z
+    reverses it.
+    """
+    if not cursor.hasSelection() or not pieces:
+        return
+
+    start = cursor.selectionStart()
+    end = cursor.selectionEnd()
+
+    probe = QTextCursor(cursor.document())
+    formats: list[QTextCharFormat] = []
+    for _, offset in pieces:
+        # charFormat() reports the format of the character *before* the
+        # cursor, so sample one position past the character of interest.
+        probe.setPosition(min(start + offset + 1, end))
+        formats.append(QTextCharFormat(probe.charFormat()))
+
+    cursor.beginEditBlock()
+    cursor.removeSelectedText()
+    for (text, _), fmt in zip(pieces, formats):
+        cursor.insertText(text, fmt)
+    finish = cursor.position()
+    cursor.endEditBlock()
+
+    cursor.setPosition(start)
+    cursor.setPosition(finish, QTextCursor.MoveMode.KeepAnchor)
+

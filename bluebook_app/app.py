@@ -38,16 +38,20 @@ from PySide6.QtWidgets import (
     QToolBar,
     QVBoxLayout,
     QWidget,
+    QMenu, QPlainTextEdit, QPushButton
 )
+from .abbrev import Abbreviator, DEFAULT_TABLE_SETS
 
 from .docx_io import FormatVault, read_footnotes, write_footnotes
 from .model import Footnote
-from .qt_bridge import apply_runs, clone_runs, extract_runs, runs_to_html
+from .qt_bridge import apply_runs, clone_runs, extract_runs, replace_selection_with_pieces, runs_to_html
 from .rules import SOURCE_TYPES, RuleSet
 
 EDITOR_FONT = "Times New Roman"
 EDITOR_POINT_SIZE = 12
 PREVIEW_LENGTH = 72
+#: Qt represents a paragraph break in selected text as U+2029.
+PARAGRAPH_SEPARATOR = "\u2029"
 
 
 class FootnoteList(QWidget):
@@ -213,6 +217,80 @@ class RulesPanel(QWidget):
         self.view.setHtml(self._ruleset.html(key))
 
 
+class ConsoleLog(QWidget):
+    """Scrolling log of rule triggers and application messages."""
+
+    LEVEL_COLORS = {
+        "info": "#444444",
+        "change": "#1a6b2a",
+        "warn": "#8a6100",
+        "error": "#a01010",
+    }
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.view = QPlainTextEdit()
+        self.view.setReadOnly(True)
+        self.view.setMaximumBlockCount(2000)
+        self.view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.view.setFont(QFont("Menlo, Consolas, monospace", 9))
+
+        clear = QPushButton("Clear")
+        clear.setMaximumWidth(70)
+        clear.clicked.connect(self.view.clear)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.addWidget(
+            QLabel("<span style='color:#666; font-size:11px;'>Console</span>")
+        )
+        header.addStretch(1)
+        header.addWidget(clear)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 4, 6, 6)
+        layout.setSpacing(3)
+        layout.addLayout(header)
+        layout.addWidget(self.view, 1)
+
+    def log(self, message: str, level: str = "info", indent: int = 0) -> None:
+        """Append one line to the console.
+
+        Parameters
+        ----------
+        message : str
+            Text to display. Escaped before insertion.
+        level : {'info', 'change', 'warn', 'error'}, optional
+            Governs the line color.
+        indent : int, optional
+            Leading indent, in two-space units.
+        """
+        from html import escape
+
+        color = self.LEVEL_COLORS.get(level, self.LEVEL_COLORS["info"])
+        pad = "&nbsp;" * (indent * 4)
+        self.view.appendHtml(
+            f"<span style='color:{color};'>{pad}{escape(message)}</span>"
+        )
+        bar = self.view.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def rule(self, title: str) -> None:
+        """Append a separator line introducing a new operation.
+
+        Parameters
+        ----------
+        title : str
+            Heading text.
+        """
+        from html import escape
+
+        self.view.appendHtml(
+            f"<span style='color:#8c1515; font-weight:600;'>&#9656; "
+            f"{escape(title)}</span>"
+        )
+
+
 class EditorPane(QWidget):
     """Main pane: read-only reference view above, live editor below."""
 
@@ -272,7 +350,9 @@ class EditorPane(QWidget):
 class MainWindow(QMainWindow):
     """Application window coordinating the list, editor, and rules panels."""
 
-    def __init__(self, ruleset: Optional[RuleSet]) -> None:
+    def __init__(
+        self, ruleset: Optional[RuleSet], abbreviator: Optional[Abbreviator] = None
+    ) -> None:
         super().__init__()
         self.setWindowTitle("Footnote Review")
         self.resize(1480, 920)
@@ -282,18 +362,31 @@ class MainWindow(QMainWindow):
         self.vault: Optional[FormatVault] = None
         self.originals: dict[str, list] = {}
         self.current: Optional[int] = None
+        self.abbreviator = abbreviator
 
         self.list_panel = FootnoteList()
         self.editor_pane = EditorPane()
         self.rules_panel = RulesPanel(ruleset)
+        self.console = ConsoleLog()
+
+        right = QSplitter(Qt.Orientation.Vertical)
+        right.addWidget(self.rules_panel)
+        right.addWidget(self.console)
+        right.setStretchFactor(0, 3)
+        right.setStretchFactor(1, 1)
+        right.setSizes([620, 280])
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.list_panel)
         splitter.addWidget(self.editor_pane)
-        splitter.addWidget(self.rules_panel)
+        splitter.addWidget(right)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([340, 700, 440])
+        splitter.setSizes([320, 680, 480])
         self.setCentralWidget(splitter)
+
+        self.editor_pane.editor.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
 
         self._build_actions()
         self._wire()
@@ -326,6 +419,12 @@ class MainWindow(QMainWindow):
 
         self.act_revert = QAction("Revert Footnote", self)
         self.act_revert.setShortcut(QKeySequence("Ctrl+Shift+Z"))
+
+        self.act_abbrev = QAction("Abbreviate Selection", self)
+        self.act_abbrev.setShortcut(QKeySequence("Ctrl+Shift+A"))
+        self.act_abbrev.setToolTip(
+            "Check the selection against the abbreviation tables (Ctrl+Shift+A)"
+        )
 
         self.act_bold = QAction("B", self)
         self.act_bold.setCheckable(True)
@@ -361,6 +460,7 @@ class MainWindow(QMainWindow):
              self.act_underline, self.act_super]
         )
         edit_menu.addSeparator()
+        edit_menu.addAction(self.act_abbrev)
         edit_menu.addAction(self.act_revert)
 
         nav_menu = self.menuBar().addMenu("&Navigate")
@@ -377,6 +477,7 @@ class MainWindow(QMainWindow):
              self.act_underline, self.act_super]
         )
         toolbar.addSeparator()
+        toolbar.addAction(self.act_abbrev)
         toolbar.addAction(self.act_revert)
         self.addToolBar(toolbar)
 
@@ -406,6 +507,11 @@ class MainWindow(QMainWindow):
         self.list_panel.list.currentItemChanged.connect(self.on_selection_changed)
         self.rules_panel.selector.currentIndexChanged.connect(self.on_type_changed)
         self.editor_pane.editor.cursorPositionChanged.connect(self.sync_format_actions)
+
+        self.act_abbrev.triggered.connect(lambda: self.abbreviate_selection())
+        self.editor_pane.editor.customContextMenuRequested.connect(
+            self.show_editor_menu
+        )
 
     # ------------------------------------------------------------------
     # Document lifecycle
@@ -679,6 +785,119 @@ class MainWindow(QMainWindow):
             action.setChecked(state)
             action.blockSignals(False)
 
+
+    # ------------------------------------------------------------------
+    # Abbreviation
+    # ------------------------------------------------------------------
+
+    def current_table_set(self) -> list[str]:
+        """Determine which tables apply to the active footnote.
+
+        Returns
+        -------
+        list of str
+            Table identifiers in priority order, taken from the footnote's
+            assigned source type.
+        """
+        key = "unassigned"
+        if self.current is not None:
+            key = self.footnotes[self.current].source_type
+        return DEFAULT_TABLE_SETS.get(key, DEFAULT_TABLE_SETS["unassigned"])
+
+    def show_editor_menu(self, point) -> None:
+        """Present the editor's context menu with abbreviation commands.
+
+        Parameters
+        ----------
+        point : PySide6.QtCore.QPoint
+            Cursor position in viewport coordinates.
+        """
+        editor = self.editor_pane.editor
+        menu = editor.createStandardContextMenu()
+        menu.addSeparator()
+
+        cursor = editor.textCursor()
+        if not cursor.hasSelection() or self.abbreviator is None:
+            placeholder = menu.addAction("Abbreviate selection")
+            placeholder.setEnabled(False)
+        else:
+            tables = self.current_table_set()
+            primary = menu.addAction(f"Abbreviate ({', '.join(tables)})")
+            primary.setShortcut(QKeySequence("Ctrl+Shift+A"))
+            primary.triggered.connect(lambda: self.abbreviate_selection())
+
+            submenu = menu.addMenu("Abbreviate using\u2026")
+            for key in self.abbreviator.available():
+                action = submenu.addAction(self.abbreviator.label(key))
+                action.triggered.connect(
+                    lambda _checked=False, k=key: self.abbreviate_selection([k])
+                )
+
+        menu.exec(editor.viewport().mapToGlobal(point))
+
+
+    def abbreviate_selection(self, tables: Optional[list[str]] = None) -> None:
+        """Apply the abbreviation tables to the editor's selection.
+
+        Every proposed change is logged to the console before the text is
+        replaced, so the basis for each substitution stays visible.
+
+        Parameters
+        ----------
+        tables : list of str, optional
+            Tables to consult, in priority order. Defaults to the set implied
+            by the active footnote's source type.
+        """
+        editor = self.editor_pane.editor
+        cursor = editor.textCursor()
+
+        if self.abbreviator is None:
+            self.console.log(
+                "No abbreviation tables loaded. Check abbreviations.yaml.", "error"
+            )
+            return
+
+        if not cursor.hasSelection():
+            self.console.log("Nothing selected. Highlight text first.", "warn")
+            return
+
+        selected = cursor.selectedText()
+        if PARAGRAPH_SEPARATOR in selected:
+            self.console.log(
+                "Selection spans a paragraph break. Select within one "
+                "paragraph.", "warn"
+            )
+            return
+
+        tables = tables or self.current_table_set()
+        proposal = self.abbreviator.analyze(selected, tables)
+
+        self.console.rule(f"Abbreviate \u2014 \u201c{selected}\u201d")
+        self.console.log(
+            "Tables: " + ", ".join(self.abbreviator.label(t) for t in tables),
+            "info",
+            indent=1,
+        )
+
+        if not proposal.triggers:
+            self.console.log("No table entry matched. Text unchanged.", "info", indent=1)
+            return
+
+        for trigger in proposal.triggers:
+            self.console.log(trigger.describe(), "change", indent=1)
+
+        if not proposal.changed:
+            self.console.log("Net result identical. Text unchanged.", "info", indent=1)
+            return
+
+        replace_selection_with_pieces(cursor, proposal.pieces)
+        editor.setTextCursor(cursor)
+
+        self.console.log(f"Result: \u201c{proposal.text}\u201d", "change", indent=1)
+        self.statusBar().showMessage(
+            f"{len(proposal.triggers)} change(s) applied.", 4000
+        )
+
     # ------------------------------------------------------------------
     # Shutdown
     # ------------------------------------------------------------------
@@ -722,21 +941,37 @@ def main() -> int:
     Notes
     -----
     An optional command-line argument supplies the path to ``rules.yaml``;
-    otherwise the file is sought beside the package directory.
+    otherwise both data files are sought beside the package directory.
     """
     app = QApplication(sys.argv)
     app.setApplicationName("Footnote Review")
 
-    rules_path = Path(sys.argv[1]) if len(sys.argv) > 1 else (
-        Path(__file__).resolve().parent.parent / "rules.yaml"
-    )
+    root = Path(__file__).resolve().parent.parent
+    rules_path = Path(sys.argv[1]) if len(sys.argv) > 1 else root / "rules.yaml"
+    abbrev_path = root / "abbreviations.yaml"
+
     try:
         ruleset = RuleSet.load(rules_path)
     except Exception:  # noqa: BLE001 - app remains usable without rules
         ruleset = None
 
-    window = MainWindow(ruleset)
+    try:
+        abbreviator = Abbreviator.load(abbrev_path)
+    except Exception:  # noqa: BLE001 - app remains usable without tables
+        abbreviator = None
+
+    window = MainWindow(ruleset, abbreviator)
     window.show()
+
+    if ruleset is None:
+        window.console.log(f"Rule set not loaded from {rules_path}.", "error")
+    if abbreviator is None:
+        window.console.log(f"Tables not loaded from {abbrev_path}.", "error")
+    else:
+        window.console.log(
+            "Tables loaded: " + ", ".join(abbreviator.available()) + ".", "info"
+        )
+
     return app.exec()
 
 
