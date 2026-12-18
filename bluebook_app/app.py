@@ -43,7 +43,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from .abbrev import Abbreviator, DEFAULT_TABLE_SETS
-
+from .caseabbrev import CasePipeline
 from .docx_io import FormatVault, read_footnotes, write_footnotes
 from .model import Footnote
 from .nbsp import NBSP, SpaceLinter, excerpt
@@ -375,6 +375,9 @@ class MainWindow(QMainWindow):
         self.originals: dict[str, list] = {}
         self.current: Optional[int] = None
         self.abbreviator = abbreviator
+        self.case_pipeline = (
+            CasePipeline(abbreviator) if abbreviator is not None else None
+        )
 
         self.list_panel = FootnoteList()
         self.editor_pane = EditorPane()
@@ -439,11 +442,34 @@ class MainWindow(QMainWindow):
         self.act_revert.setShortcut(QKeySequence("Ctrl+Shift+Z"))
 
         # actions for abbreviating
-        self.act_abbrev = QAction("Abbreviate Selection", self)
+        self.act_abbrev = QAction("Abbreviate Selection (Periodical)", self)
         self.act_abbrev.setShortcut(QKeySequence("Ctrl+Shift+A"))
         self.act_abbrev.setToolTip(
-            "Check the selection against the abbreviation tables (Ctrl+Shift+A)"
+            "Abbreviate a periodical name against T13, T10, and T6 "
+            "(Ctrl+Shift+A)"
         )
+
+        self.act_abbrev_case = QAction("Abbreviate Case (Citation)", self)
+        self.act_abbrev_case.setShortcut(QKeySequence("Ctrl+Shift+C"))
+        self.act_abbrev_case.setToolTip(
+            "Abbreviate a case name for a citation, per BB 10.2.2 "
+            "(Ctrl+Shift+C)"
+        )
+
+        self.act_abbrev_case_text = QAction("Abbreviate Case (Textual)", self)
+        self.act_abbrev_case_text.setShortcut(QKeySequence("Ctrl+Shift+X"))
+        self.act_abbrev_case_text.setToolTip(
+            "Abbreviate a case name appearing in a textual sentence, per "
+            "BB 10.2.1(c) (Ctrl+Shift+X)"
+        )
+
+        self.act_state_court = QAction("Citing That State\u2019s Own Courts", self)
+        self.act_state_court.setCheckable(True)
+        self.act_state_court.setToolTip(
+            "BB 10.2.1(f): retain \u201cState,\u201d \u201cCommonwealth,\u201d or "
+            "\u201cPeople\u201d and drop the state name"
+        )
+
         # actions for nonbreaking spaces
         self.act_insert_nbsp = QAction("Insert Nonbreaking Space", self)
         self.act_insert_nbsp.setShortcut(QKeySequence("Ctrl+Shift+Space"))
@@ -494,6 +520,8 @@ class MainWindow(QMainWindow):
 
         edit_menu.addSeparator()
         edit_menu.addAction(self.act_abbrev)
+        edit_menu.addAction(self.act_abbrev_case)
+        edit_menu.addAction(self.act_abbrev_case_text)
         edit_menu.addAction(self.act_insert_nbsp)
         edit_menu.addAction(self.act_check_spaces)
         edit_menu.addAction(self.act_fix_spaces)
@@ -515,6 +543,7 @@ class MainWindow(QMainWindow):
         )
         toolbar.addSeparator()
         toolbar.addAction(self.act_abbrev)
+        toolbar.addAction(self.act_abbrev_case)
         toolbar.addAction(self.act_check_spaces)
         toolbar.addAction(self.act_fix_spaces)
         toolbar.addSeparator()
@@ -550,6 +579,12 @@ class MainWindow(QMainWindow):
 
         # runs the abbreviation
         self.act_abbrev.triggered.connect(lambda: self.abbreviate_selection())
+        self.act_abbrev_case.triggered.connect(
+            lambda: self.abbreviate_case("citation")
+        )
+        self.act_abbrev_case_text.triggered.connect(
+            lambda: self.abbreviate_case("textual")
+        )
         self.editor_pane.editor.customContextMenuRequested.connect(
             self.show_editor_menu
         )
@@ -871,9 +906,17 @@ class MainWindow(QMainWindow):
             placeholder.setEnabled(False)
         else:
             tables = self.current_table_set()
-            primary = menu.addAction(f"Abbreviate ({', '.join(tables)})")
+            primary = menu.addAction(f"Abbreviate periodical ({', '.join(tables)})")
             primary.setShortcut(QKeySequence("Ctrl+Shift+A"))
             primary.triggered.connect(lambda: self.abbreviate_selection())
+
+            cite = menu.addAction("Abbreviate case \u2014 citation")
+            cite.setShortcut(QKeySequence("Ctrl+Shift+C"))
+            cite.triggered.connect(lambda: self.abbreviate_case("citation"))
+
+            textual = menu.addAction("Abbreviate case \u2014 textual sentence")
+            textual.setShortcut(QKeySequence("Ctrl+Shift+X"))
+            textual.triggered.connect(lambda: self.abbreviate_case("textual"))
 
             submenu = menu.addMenu("Abbreviate using\u2026")
             for key in self.abbreviator.available():
@@ -942,6 +985,75 @@ class MainWindow(QMainWindow):
 
         if not proposal.changed:
             self.console.log("Net result identical. Text unchanged.", "info", indent=1)
+            return
+
+        replace_selection_with_pieces(cursor, proposal.pieces)
+        editor.setTextCursor(cursor)
+
+        self.console.log(f"Result: \u201c{proposal.text}\u201d", "change", indent=1)
+        self.statusBar().showMessage(
+            f"{len(proposal.triggers)} change(s) applied.", 4000
+        )
+
+    def abbreviate_case(self, mode: str = "citation") -> None:
+        """Apply BB R. 10.2 to the editor's selection.
+
+        Parameters
+        ----------
+        mode : {'citation', 'textual'}
+            ``'citation'`` abbreviates in full under BB 10.2.2.
+            ``'textual'`` permits only the eight words of BB 10.2.1(c).
+        """
+        editor = self.editor_pane.editor
+        cursor = editor.textCursor()
+
+        if self.case_pipeline is None:
+            self.console.log(
+                "No abbreviation tables loaded. Check abbreviations.yaml.",
+                "error",
+            )
+            return
+
+        if not cursor.hasSelection():
+            self.console.log("Nothing selected. Highlight a case name.", "warn")
+            return
+
+        selected = cursor.selectedText()
+        if PARAGRAPH_SEPARATOR in selected:
+            self.console.log(
+                "Selection spans a paragraph break. Select within one "
+                "paragraph.", "warn"
+            )
+            return
+
+        state_court = self.act_state_court.isChecked()
+        proposal = self.case_pipeline.analyze(selected, mode, state_court)
+
+        label = "citation" if mode == "citation" else "textual sentence"
+        rule = "BB 10.2.2" if mode == "citation" else "BB 10.2.1(c)"
+        self.console.rule(f"Case name ({label}) \u2014 \u201c{selected}\u201d")
+        self.console.log(f"Governing rule: {rule}.", "info", indent=1)
+        if self.case_pipeline.flags_state_exception(selected):
+            if state_court:
+                self.console.log(
+                    "State-court mode: retaining the bare term and dropping "
+                    "the state name.", "warn", indent=1
+                )
+            else:
+                self.console.log(
+                    "BB 10.2.1(f): if this cites that state\u2019s own courts, "
+                    "enable state-court mode instead.", "warn", indent=1
+                )
+
+        if not proposal.triggers:
+            self.console.log("Nothing to change.", "info", indent=1)
+            return
+
+        for trigger in proposal.triggers:
+            self.console.log(trigger.describe(), "change", indent=1)
+
+        if not proposal.changed:
+            self.console.log("Net result identical.", "info", indent=1)
             return
 
         replace_selection_with_pieces(cursor, proposal.pieces)

@@ -9,6 +9,10 @@ Replacements are returned as *pieces* -- ``(text, source_offset)`` pairs --
 so the caller can sample the character format at each piece's point of origin
 and preserve small caps, italics, and unmanaged run properties across the
 substitution.
+
+:meth:`Abbreviator.analyze` accepts three optional restrictions used by the
+case-name pipeline in :mod:`~bluebook_app.caseabbrev`, which must apply a
+subset of one table rather than the whole of several.
 """
 
 from __future__ import annotations
@@ -42,10 +46,15 @@ TABLE_LABELS: dict[str, str] = {
 
 NONBREAKING_SPACE = "\u00a0"
 
+#: Word tokens admit any Unicode letter, so accented names lex as single
+#: words. Without this, "São" splits into three tokens and the lookahead
+#: window measured in word tokens diverges from the word counts used to size
+#: it in :meth:`Abbreviator._merge`. Punctuation is tokenized one character
+#: at a time; :meth:`Abbreviator._group` recoalesces it.
 _TOKEN = re.compile(
-    r"(?P<word>[A-Za-z][A-Za-z'\u2019]*)"
+    r"(?P<word>[^\W\d_](?:[^\W\d_]|['\u2019])*)"
     r"|(?P<space>\s+)"
-    r"|(?P<other>[^A-Za-z\s]+)"
+    r"|(?P<other>\S)"
 )
 
 #: Adjacent single capitals, per BB R. 6.1(a). Applied repeatedly so chains
@@ -85,7 +94,8 @@ class Trigger:
     replacement : str
         The text as proposed. Empty for omissions.
     table : str
-        Table key that supplied the rule, or ``"BB R. 6.1(a)"`` for spacing.
+        Table key that supplied the rule, or a citation such as
+        ``"BB R. 6.1(a)"`` for rules not drawn from a table.
     """
 
     kind: str
@@ -294,6 +304,25 @@ class Abbreviator:
             Keys present in the file.
         """
         return list(self._tables)
+    
+
+    def phrases(self, table_keys: list[str]) -> set[str]:
+        """List every phrase defined across a set of tables.
+
+        Parameters
+        ----------
+        table_keys : list of str
+            Tables to merge.
+
+        Returns
+        -------
+        set of str
+            Lowercased phrases. Used by the case pipeline to recognize a
+            party name consisting solely of a geographic unit.
+        """
+        lookup, _, _ = self._merge(table_keys)
+        return set(lookup)
+
 
     def label(self, key: str) -> str:
         """Return a table's display label.
@@ -311,7 +340,15 @@ class Abbreviator:
         table = self._tables.get(key)
         return table.label if table else TABLE_LABELS.get(key, key)
 
-    def analyze(self, text: str, table_keys: list[str]) -> Proposal:
+    def analyze(
+        self,
+        text: str,
+        table_keys: list[str],
+        restrict: Optional[set[str]] = None,
+        suppress: Optional[set[str]] = None,
+        apply_omissions: bool = True,
+        protected_offsets: Optional[set[int]] = None,
+    ) -> Proposal:
         """Propose abbreviations for a span of text.
 
         Parameters
@@ -321,6 +358,21 @@ class Abbreviator:
         table_keys : list of str
             Tables to consult, in priority order. Earlier tables win where
             two define the same phrase.
+        restrict : set of str, optional
+            When given, only these lowercased phrases may be abbreviated.
+            Used by the case pipeline to enforce BB R. 10.2.1(c), which
+            permits only eight abbreviations in textual sentences.
+        suppress : set of str, optional
+            Lowercased phrases excluded from abbreviation even where a table
+            defines them. Used by the case pipeline to hold "United States"
+            unabbreviated as a party name.
+        apply_omissions : bool, optional
+            Honor each table's ``omit`` list. Off for case names, where
+            dropping articles and prepositions is not permitted.
+        protected_offsets : set of int, optional
+            Offsets at which phrase matching is suppressed. Used to protect
+            the first word of a party's name, which BB R. 10.2.1(c) exempts
+            from abbreviation.
 
         Returns
         -------
@@ -329,6 +381,20 @@ class Abbreviator:
             produced them.
         """
         lookup, omit, longest = self._merge(table_keys)
+
+        if restrict is not None:
+            lookup = {k: v for k, v in lookup.items() if k in restrict}
+            longest = max((len(k.split()) for k in lookup), default=1)
+        
+        if suppress:
+            lookup = {k: v for k, v in lookup.items() if k not in suppress}
+            longest = max((len(k.split()) for k in lookup), default=1)
+        
+        if not apply_omissions:
+            omit = {}
+        
+        protected = protected_offsets or set()
+
         tokens = tokenize(text)
         triggers: list[Trigger] = []
 
@@ -345,15 +411,27 @@ class Abbreviator:
                 index += 1
                 continue
 
-            span, phrase = self._longest_phrase(tokens, index, longest, lookup)
+            if token.start in protected:
+                span, phrase = 0, ""
+            else:
+                span, phrase = self._longest_phrase(
+                    text, tokens, index, longest, lookup
+                )
+
             if span:
                 abbrev, table_key = lookup[phrase]
                 original = "".join(t.text for t in tokens[index:index + span])
-                for n, ch in enumerate(abbrev):
+                for ch in abbrev:
                     chars.append((ch, token.start))
-                triggers.append(
-                    Trigger("abbreviation", original, abbrev, self.label(table_key))
-                )
+                # A table entry may map a word to itself -- "Iowa", "Ohio",
+                # "Congo" -- which is a substantive instruction not to
+                # abbreviate, but not a change worth logging.
+                if abbrev != original:
+                    triggers.append(
+                        Trigger(
+                            "abbreviation", original, abbrev, self.label(table_key)
+                        )
+                    )
                 emitted_word = True
                 index += span
                 continue
@@ -431,6 +509,7 @@ class Abbreviator:
 
     @staticmethod
     def _longest_phrase(
+        text: str,
         tokens: list[Token],
         index: int,
         longest: int,
@@ -438,11 +517,16 @@ class Abbreviator:
     ) -> tuple[int, str]:
         """Find the longest table phrase starting at a token.
 
-        Words must be separated by whitespace alone; intervening punctuation
-        ends the candidate phrase.
+        Candidates are sliced from the source text rather than rebuilt from
+        tokens, so internal punctuation -- the ampersand in ``Washington &
+        Lee``, the comma in ``University of California, Los Angeles`` -- is
+        preserved and can be matched. Whitespace is collapsed to match the
+        normalization applied to table keys on load.
 
         Parameters
         ----------
+        text : str
+            The full selection text.
         tokens : list of Token
             Full token sequence.
         index : int
@@ -459,25 +543,21 @@ class Abbreviator:
         phrase : str
             The matched lookup key, or the empty string.
         """
-        words: list[str] = []
-        spans: list[int] = []
+        # Each candidate ends at a word token; record how many tokens that
+        # spans and where it ends in the source text.
+        ends: list[tuple[int, int]] = []
         cursor = index
-
-        while cursor < len(tokens) and len(words) < longest:
+        while cursor < len(tokens) and len(ends) < longest:
             token = tokens[cursor]
             if token.kind == "word":
-                words.append(token.text.lower())
-                spans.append(cursor - index + 1)
-                cursor += 1
-            elif token.kind == "space" and words:
-                cursor += 1
-            else:
-                break
+                ends.append((cursor - index + 1, token.start + len(token.text)))
+            cursor += 1
 
-        for count in range(len(words), 0, -1):
-            phrase = " ".join(words[:count])
-            if phrase in lookup:
-                return spans[count - 1], phrase
+        start = tokens[index].start
+        for span, stop in reversed(ends):
+            candidate = " ".join(text[start:stop].lower().split())
+            if candidate in lookup:
+                return span, candidate
 
         return 0, ""
 
