@@ -242,6 +242,140 @@ def _has_ancestor(el: etree._Element, localname: str, stop: etree._Element) -> b
     return False
 
 
+def _make_run(
+    text: str, rpr: Optional[etree._Element], rpr_id: Optional[int] = None
+) -> Run:
+    """Build a :class:`Run` from literal text and an optional ``w:rPr`` element.
+
+    Parameters
+    ----------
+    text : str
+        Literal text of the run.
+    rpr : lxml.etree._Element or None
+        Run-properties element governing formatting.
+    rpr_id : int or None, optional
+        Vault index for runs that will be written back to the container.
+
+    Returns
+    -------
+    Run
+        Constructed run carrying all managed character toggles.
+    """
+    return Run(
+        text=text,
+        bold=_is_on(rpr, "b"),
+        italic=_is_on(rpr, "i"),
+        small_caps=_is_on(rpr, "smallCaps"),
+        all_caps=_is_on(rpr, "caps"),
+        underline=_underline_on(rpr),
+        strike=_is_on(rpr, "strike"),
+        highlight=_highlight_on(rpr),
+        vert_align=_vert_align(rpr),
+        rpr_id=rpr_id,
+    )
+
+
+def _trim_leading_whitespace(runs: list[Run]) -> list[Run]:
+    """Drop leading spaces or blank paragraph breaks after the prior footnote.
+
+    Parameters
+    ----------
+    runs : list of Run
+        Normalized run sequence.
+
+    Returns
+    -------
+    list of Run
+        Run sequence with leading whitespace and empty breaks removed.
+    """
+    out = list(runs)
+    while out:
+        if out[0].text == PARAGRAPH_BREAK:
+            out.pop(0)
+            continue
+        stripped = out[0].text.lstrip()
+        if not stripped:
+            out.pop(0)
+            continue
+        if stripped != out[0].text:
+            out[0] = copy.copy(out[0])
+            out[0].text = stripped
+        break
+    return out
+
+
+def _extract_body_contexts(
+    document_xml: bytes, footnote_numbers: dict[str, int]
+) -> dict[str, list[Run]]:
+    """Extract above-the-line text after footnote X-1 through footnote X.
+
+    Parameters
+    ----------
+    document_xml : bytes
+        Raw contents of ``word/document.xml``.
+    footnote_numbers : dict of str to int
+        Mapping of footnote ``w:id`` to 1-based display number.
+
+    Returns
+    -------
+    dict of str to list of Run
+        Formatted body text preceding each footnote reference, ending with its
+        superscript call number.
+    """
+    root = etree.fromstring(document_xml)
+    body = root.find(q("body"))
+    if body is None:
+        return {}
+
+    contexts: dict[str, list[Run]] = {}
+    buffer: list[Run] = []
+
+    for p_el in body.iter(q("p")):
+        for r_el in p_el.iter(q("r")):
+            if _has_ancestor(r_el, "p", p_el):
+                continue
+            if _has_ancestor(r_el, "del", p_el):
+                continue
+
+            rpr = r_el.find(q("rPr"))
+            chunk: list[str] = []
+
+            for child in r_el:
+                tag = etree.QName(child).localname
+                if tag == "t":
+                    chunk.append(child.text or "")
+                elif tag == "tab":
+                    chunk.append("\t")
+                elif tag in ("br", "cr"):
+                    chunk.append("\n")
+                elif tag == "noBreakHyphen":
+                    chunk.append("\u2011")
+                elif tag == "footnoteReference":
+                    if chunk:
+                        buffer.append(_make_run("".join(chunk), rpr))
+                        chunk.clear()
+                    fid = child.get(q("id"))
+                    if fid in footnote_numbers and fid not in contexts:
+                        buffer.append(
+                            Run(
+                                text=str(footnote_numbers[fid]),
+                                vert_align="superscript",
+                            )
+                        )
+                        contexts[fid] = _trim_leading_whitespace(
+                            normalize(buffer)
+                        )
+                        buffer = []
+
+            if chunk:
+                buffer.append(_make_run("".join(chunk), rpr))
+
+        if buffer and buffer[-1].text != PARAGRAPH_BREAK:
+            buffer.append(Run(text=PARAGRAPH_BREAK))
+
+    return contexts
+
+
 def _extract_paragraph(p_el: etree._Element, vault: FormatVault) -> list[Run]:
     """Convert one ``w:p`` inside a footnote into runs.
 
@@ -268,20 +402,7 @@ def _extract_paragraph(p_el: etree._Element, vault: FormatVault) -> list[Run]:
         if not text:
             continue
         rpr = r_el.find(q("rPr"))
-        runs.append(
-            Run(
-                text=text,
-                bold=_is_on(rpr, "b"),
-                italic=_is_on(rpr, "i"),
-                small_caps=_is_on(rpr, "smallCaps"),
-                all_caps=_is_on(rpr, "caps"),
-                underline=_underline_on(rpr),
-                strike=_is_on(rpr, "strike"),
-                highlight=_highlight_on(rpr),
-                vert_align=_vert_align(rpr),
-                rpr_id=vault.store(rpr),
-            )
-        )
+        runs.append(_make_run(text, rpr, vault.store(rpr)))
     return runs
 
 
@@ -352,6 +473,9 @@ def read_footnotes(path: str | Path) -> tuple[list[Footnote], FormatVault]:
     # appear in document.xml; append them so nothing is silently dropped.
     ordered_ids += [fid for fid in by_id if fid not in ordered_ids]
 
+    footnote_numbers = {fid: n for n, fid in enumerate(ordered_ids, start=1)}
+    contexts = _extract_body_contexts(document_xml, footnote_numbers)
+
     footnotes: list[Footnote] = []
     for n, fid in enumerate(ordered_ids, start=1):
         el = by_id[fid]
@@ -360,7 +484,14 @@ def read_footnotes(path: str | Path) -> tuple[list[Footnote], FormatVault]:
             if i:
                 runs.append(Run(text=PARAGRAPH_BREAK))
             runs.extend(_extract_paragraph(p_el, vault))
-        footnotes.append(Footnote(doc_id=fid, number=n, runs=normalize(runs)))
+        footnotes.append(
+            Footnote(
+                doc_id=fid,
+                number=n,
+                runs=normalize(runs),
+                context_runs=contexts.get(fid, []),
+            )
+        )
 
     return footnotes, vault
 

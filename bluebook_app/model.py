@@ -97,9 +97,11 @@ class Footnote:
     doc_id: str
     number: int
     runs: list[Run] = field(default_factory=list)
+    context_runs: list[Run] = field(default_factory=list)
     source_type: str = "unassigned"
     reviewed: bool = False
     note: str = ""
+
 
     def plain_text(self) -> str:
         """Return the footnote's text with all formatting discarded.

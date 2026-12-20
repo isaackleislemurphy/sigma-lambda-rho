@@ -35,9 +35,9 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
-    QMenu, 
+    QMenu,
     QMessageBox,
-    QPlainTextEdit, 
+    QPlainTextEdit,
     QPushButton,
     QSplitter,
     QTabWidget,
@@ -53,11 +53,11 @@ from .docx_io import FormatVault, read_footnotes, write_footnotes
 from .model import Footnote
 from .nbsp import NBSP, SpaceLinter, excerpt
 from .qt_bridge import (
-    SpaceHighlighter, 
-    apply_runs, 
-    clone_runs, 
-    extract_runs, 
-    replace_selection_with_pieces, 
+    SpaceHighlighter,
+    apply_runs,
+    clone_runs,
+    extract_runs,
+    replace_selection_with_pieces,
     replace_span_preserving_format,
     runs_to_html,
 )
@@ -452,7 +452,7 @@ class EditorPane(QWidget):
         self.editor.document().setDefaultFont(font)
 
         splitter = QSplitter(Qt.Orientation.Vertical)
-        splitter.addWidget(self._wrap("As loaded", self.reference))
+        splitter.addWidget(self._wrap("Above-the-line text", self.reference))
         splitter.addWidget(self._wrap("Working copy", self.editor))
         splitter.setSizes([180, 320])
 
@@ -518,7 +518,7 @@ class MainWindow(QMainWindow):
         self._note_timer.setSingleShot(True)
         self._note_timer.setInterval(NotesPane.AUTOSAVE_DELAY)
         self._note_timer.timeout.connect(self._persist_session)
-        
+
         # for nonbreaking spaces
         self.linter = SpaceLinter()
         self.highlighter = SpaceHighlighter(
@@ -866,12 +866,15 @@ class MainWindow(QMainWindow):
             f"<b>Footnote {footnote.number}</b> "
             f"<span style='color:#888;'>(id {footnote.doc_id})</span>"
         )
-        self.editor_pane.reference.setHtml(
-            runs_to_html(
-                self.originals.get(footnote.doc_id, footnote.runs),
-                REFERENCE_POINT_SIZE,
+        if footnote.context_runs:
+            self.editor_pane.reference.setHtml(
+                runs_to_html(footnote.context_runs, REFERENCE_POINT_SIZE)
             )
-        )
+        else:
+            self.editor_pane.reference.setHtml(
+                "<div style=\"color:#888; font-style:italic;\">"
+                "No above-the-line text found for this footnote.</div>"
+            )
         apply_runs(self.editor_pane.editor.document(), footnote.runs)
         self.highlighter.rehighlight()
         self.editor_pane.editor.document().setModified(False)
@@ -1071,7 +1074,6 @@ class MainWindow(QMainWindow):
             action.setChecked(state)
             action.blockSignals(False)
 
-
     # ------------------------------------------------------------------
     # Abbreviation
     # ------------------------------------------------------------------
@@ -1133,7 +1135,6 @@ class MainWindow(QMainWindow):
             menu.addAction(self.act_fix_spaces)
 
         menu.exec(editor.viewport().mapToGlobal(point))
-
 
     def abbreviate_selection(self, tables: Optional[list[str]] = None) -> None:
         """Apply the abbreviation tables to the editor's selection.
