@@ -4,6 +4,10 @@ Loads a .docx, lists its footnotes in document reference order, and presents
 each one alongside the Bluebook and Redbook rules governing the selected
 source type. Edits are made in a formatting-aware editor and written back into
 a copy of the original container.
+
+Review progress, assigned source types, and reviewer notes are not part of the
+container; they are kept between runs by
+:class:`~bluebook_app.session.SessionStore`.
 """
 
 from __future__ import annotations
@@ -13,7 +17,7 @@ import traceback
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QSize
+from PySide6.QtCore import Qt, QSize, QTimer
 from PySide6.QtGui import (
     QAction,
     QFont,
@@ -36,6 +40,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, 
     QPushButton,
     QSplitter,
+    QTabWidget,
     QTextBrowser,
     QTextEdit,
     QToolBar,
@@ -57,10 +62,28 @@ from .qt_bridge import (
     runs_to_html,
 )
 from .rules import SOURCE_TYPES, RuleSet
+from .session import SessionStore
 
 
 EDITOR_FONT = "Times New Roman"
-EDITOR_POINT_SIZE = 12
+EDITOR_POINT_SIZE = 16
+
+#: Reference pane, a point smaller than the editor so the two are
+#: distinguishable at a glance without being jarring.
+REFERENCE_POINT_SIZE = 15
+
+#: Notes pane. Smaller than the editor: these are annotations, not copy to
+#: be proofread character by character.
+NOTES_POINT_SIZE = 13
+
+#: Console. Monospaced, so it reads larger than the same nominal size in a
+#: proportional face.
+CONSOLE_POINT_SIZE = 11
+
+#: Footnote list previews. Applied to the widget's inherited family rather
+#: than EDITOR_FONT, so the list stays in the system UI face.
+LIST_POINT_SIZE = 13
+
 PREVIEW_LENGTH = 72
 #: Qt represents a paragraph break in selected text as U+2029.
 PARAGRAPH_SEPARATOR = "\u2029"
@@ -77,6 +100,10 @@ class FootnoteList(QWidget):
 
         self.list = QListWidget()
         self.list.setAlternatingRowColors(True)
+
+        list_font = self.list.font()
+        list_font.setPointSize(LIST_POINT_SIZE)
+        self.list.setFont(list_font)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(4, 4, 4, 4)
@@ -142,13 +169,14 @@ class FootnoteList(QWidget):
         Returns
         -------
         str
-            Number, review marker, and truncated text preview.
+            Number, review marker, note marker, and truncated text preview.
         """
         text = " ".join(footnote.plain_text().split())
         if len(text) > PREVIEW_LENGTH:
             text = text[:PREVIEW_LENGTH].rstrip() + "\u2026"
         marker = "\u2713 " if footnote.reviewed else "   "
-        return f"{marker}{footnote.number}.  {text}"
+        annotated = "\u270e " if footnote.note.strip() else "  "
+        return f"{marker}{annotated}{footnote.number}.  {text}"
 
     def _apply_filter(self, needle: str) -> None:
         """Hide rows whose footnote text does not contain the filter string.
@@ -164,6 +192,106 @@ class FootnoteList(QWidget):
             index = item.data(Qt.ItemDataRole.UserRole)
             haystack = self._footnotes[index].plain_text().lower()
             item.setHidden(bool(needle) and needle not in haystack)
+
+
+class NotesPane(QWidget):
+    """Lower-left panel holding reviewer notes.
+
+    Two scratchpads are offered: one attached to the selected footnote, and
+    one applying to the document as a whole. Neither is written into the
+    .docx; both are persisted by
+    :class:`~bluebook_app.session.SessionStore`.
+    """
+
+    #: Interval before an edit is written to the session file, in
+    #: milliseconds. Long enough that typing does not touch the disk on every
+    #: keystroke, short enough that an unexpected exit loses nothing.
+    AUTOSAVE_DELAY = 1500
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.footnote_note = QPlainTextEdit()
+        self.footnote_note.setPlaceholderText(
+            "Notes on this footnote\u2026"
+        )
+        self.document_note = QPlainTextEdit()
+        self.document_note.setPlaceholderText(
+            "Notes on the document as a whole\u2026"
+        )
+
+        for box in (self.footnote_note, self.document_note):
+            box.setFont(QFont(EDITOR_FONT, NOTES_POINT_SIZE))
+            box.setTabChangesFocus(True)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.footnote_note, "Footnote")
+        self.tabs.addTab(self.document_note, "Document")
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(3)
+        layout.addWidget(
+            QLabel("<span style='color:#666; font-size:11px;'>Notes</span>")
+        )
+        layout.addWidget(self.tabs, 1)
+
+        self.set_footnote(None, "")
+
+    def set_footnote(self, number: Optional[int], text: str) -> None:
+        """Show the note belonging to one footnote.
+
+        Parameters
+        ----------
+        number : int or None
+            Footnote number, used to label the tab. None disables the tab,
+            as when no document is loaded.
+        text : str
+            The stored note.
+
+        Notes
+        -----
+        Signals are blocked during the load so that populating the box does
+        not register as an edit and schedule a write.
+        """
+        self.footnote_note.blockSignals(True)
+        self.footnote_note.setPlainText(text)
+        self.footnote_note.blockSignals(False)
+        self.footnote_note.setEnabled(number is not None)
+        self.tabs.setTabText(
+            0, "Footnote" if number is None else f"Footnote {number}"
+        )
+
+    def footnote_text(self) -> str:
+        """Return the per-footnote note as typed.
+
+        Returns
+        -------
+        str
+            Current contents of the footnote tab.
+        """
+        return self.footnote_note.toPlainText()
+
+    def set_document_text(self, text: str) -> None:
+        """Load the document-wide note.
+
+        Parameters
+        ----------
+        text : str
+            The stored note.
+        """
+        self.document_note.blockSignals(True)
+        self.document_note.setPlainText(text)
+        self.document_note.blockSignals(False)
+
+    def document_text(self) -> str:
+        """Return the document-wide note as typed.
+
+        Returns
+        -------
+        str
+            Current contents of the document tab.
+        """
+        return self.document_note.toPlainText()
 
 
 class RulesPanel(QWidget):
@@ -245,7 +373,7 @@ class ConsoleLog(QWidget):
         self.view.setReadOnly(True)
         self.view.setMaximumBlockCount(2000)
         self.view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.view.setFont(QFont("Menlo, Consolas, monospace", 9))
+        self.view.setFont(QFont("Menlo, Consolas, monospace", CONSOLE_POINT_SIZE))
 
         clear = QPushButton("Clear")
         clear.setMaximumWidth(70)
@@ -374,6 +502,7 @@ class MainWindow(QMainWindow):
         self.vault: Optional[FormatVault] = None
         self.originals: dict[str, list] = {}
         self.current: Optional[int] = None
+        self.session = SessionStore()
         self.abbreviator = abbreviator
         self.case_pipeline = (
             CasePipeline(abbreviator) if abbreviator is not None else None
@@ -383,6 +512,12 @@ class MainWindow(QMainWindow):
         self.editor_pane = EditorPane()
         self.rules_panel = RulesPanel(ruleset)
         self.console = ConsoleLog()
+
+        self.notes_panel = NotesPane()
+        self._note_timer = QTimer(self)
+        self._note_timer.setSingleShot(True)
+        self._note_timer.setInterval(NotesPane.AUTOSAVE_DELAY)
+        self._note_timer.timeout.connect(self._persist_session)
         
         # for nonbreaking spaces
         self.linter = SpaceLinter()
@@ -397,8 +532,15 @@ class MainWindow(QMainWindow):
         right.setStretchFactor(1, 1)
         right.setSizes([620, 280])
 
+        left = QSplitter(Qt.Orientation.Vertical)
+        left.addWidget(self.list_panel)
+        left.addWidget(self.notes_panel)
+        left.setStretchFactor(0, 3)
+        left.setStretchFactor(1, 1)
+        left.setSizes([600, 300])
+
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(self.list_panel)
+        splitter.addWidget(left)
         splitter.addWidget(self.editor_pane)
         splitter.addWidget(right)
         splitter.setStretchFactor(1, 1)
@@ -577,6 +719,9 @@ class MainWindow(QMainWindow):
         self.rules_panel.selector.currentIndexChanged.connect(self.on_type_changed)
         self.editor_pane.editor.cursorPositionChanged.connect(self.sync_format_actions)
 
+        self.notes_panel.footnote_note.textChanged.connect(self._note_timer.start)
+        self.notes_panel.document_note.textChanged.connect(self._note_timer.start)
+
         # runs the abbreviation
         self.act_abbrev.triggered.connect(lambda: self.abbreviate_selection())
         self.act_abbrev_case.triggered.connect(
@@ -619,6 +764,22 @@ class MainWindow(QMainWindow):
         self.originals = {fn.doc_id: clone_runs(fn.runs) for fn in footnotes}
         self.current = None
 
+        restored = self.session.restore(self.path, footnotes)
+        self.notes_panel.set_document_text(restored.document_note)
+        if restored.restored:
+            self.console.log(
+                f"Restored progress for {restored.restored} footnote(s) "
+                f"from {self.session.location.name}.",
+                "info",
+            )
+            if restored.matched_by == "fingerprint":
+                self.console.log(
+                    "Matched by footnote identifiers; the file has moved or "
+                    "been copied since that progress was recorded.",
+                    "warn",
+                    indent=1,
+                )
+
         self.list_panel.populate(footnotes)
         self.setWindowTitle(f"Footnote Review \u2014 {self.path.name}")
         self.statusBar().showMessage(f"Loaded {len(footnotes)} footnotes.")
@@ -657,6 +818,7 @@ class MainWindow(QMainWindow):
             return
 
         self.editor_pane.editor.document().setModified(False)
+        self._persist_session()
         self.statusBar().showMessage(f"Saved to {destination}.", 6000)
 
     # ------------------------------------------------------------------
@@ -665,6 +827,7 @@ class MainWindow(QMainWindow):
 
     def commit_current(self) -> None:
         """Flush the editor's contents into the active footnote."""
+        self._flush_notes()
         if self.current is None:
             return
         document = self.editor_pane.editor.document()
@@ -690,18 +853,24 @@ class MainWindow(QMainWindow):
         self.commit_current()
         if item is None:
             self.current = None
+            self.notes_panel.set_footnote(None, "")
             return
 
         index = item.data(Qt.ItemDataRole.UserRole)
         self.current = index
         footnote = self.footnotes[index]
 
+        self.notes_panel.set_footnote(footnote.number, footnote.note)
+
         self.editor_pane.heading.setText(
             f"<b>Footnote {footnote.number}</b> "
             f"<span style='color:#888;'>(id {footnote.doc_id})</span>"
         )
         self.editor_pane.reference.setHtml(
-            runs_to_html(self.originals.get(footnote.doc_id, footnote.runs))
+            runs_to_html(
+                self.originals.get(footnote.doc_id, footnote.runs),
+                REFERENCE_POINT_SIZE,
+            )
         )
         apply_runs(self.editor_pane.editor.document(), footnote.runs)
         self.highlighter.rehighlight()
@@ -748,6 +917,7 @@ class MainWindow(QMainWindow):
             return
         self.footnotes[self.current].reviewed = checked
         self.list_panel.refresh_row(self.current)
+        self._persist_session()
 
     def revert_footnote(self) -> None:
         """Restore the active footnote to its as-loaded state."""
@@ -782,6 +952,38 @@ class MainWindow(QMainWindow):
         self.rules_panel.show_rules(key)
         if self.current is not None:
             self.footnotes[self.current].source_type = key
+        self._persist_session()
+
+    # ------------------------------------------------------------------
+    # Session persistence
+    # ------------------------------------------------------------------
+
+    def _flush_notes(self) -> None:
+        """Copy the notes pane's contents into the active footnote.
+
+        Notes
+        -----
+        Called before any write to the session file and whenever the
+        selection changes, so a note typed and immediately navigated away
+        from is not lost.
+        """
+        if self.current is None:
+            return
+        footnote = self.footnotes[self.current]
+        typed = self.notes_panel.footnote_text()
+        if typed != footnote.note:
+            footnote.note = typed
+            self.list_panel.refresh_row(self.current)
+
+    def _persist_session(self) -> None:
+        """Write review flags, source types, and notes to the session file."""
+        if self.path is None:
+            return
+        self._flush_notes()
+        self.session.capture(
+            self.path, self.footnotes, self.notes_panel.document_text()
+        )
+        self.session.save()
 
     # ------------------------------------------------------------------
     # Character formatting
@@ -1193,8 +1395,15 @@ class MainWindow(QMainWindow):
         ----------
         event : PySide6.QtGui.QCloseEvent
             The close event, accepted or ignored depending on the answer.
+
+        Notes
+        -----
+        Review progress and notes are written unconditionally, before the
+        prompt. Declining to save the .docx discards text edits but not the
+        record of what has been reviewed.
         """
         self.commit_current()
+        self._persist_session()
         if self.path is None:
             event.accept()
             return
@@ -1255,6 +1464,7 @@ def main() -> int:
         window.console.log(
             "Tables loaded: " + ", ".join(abbreviator.available()) + ".", "info"
         )
+    window.console.log(f"Session state: {window.session.location}.", "info")
 
     return app.exec()
 

@@ -90,6 +90,8 @@ class Footnote:
         ``"unassigned"``.
     reviewed : bool
         User-set flag for tracking progress through the article.
+    note : str 
+        The user-inputted note corresponding to the footnote.
     """
 
     doc_id: str
@@ -97,6 +99,7 @@ class Footnote:
     runs: list[Run] = field(default_factory=list)
     source_type: str = "unassigned"
     reviewed: bool = False
+    note: str = ""
 
     def plain_text(self) -> str:
         """Return the footnote's text with all formatting discarded.
